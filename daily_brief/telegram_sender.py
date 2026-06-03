@@ -18,21 +18,27 @@ _MAX_MSG = 4096  # Telegram limit
 
 
 def _extract_summary(brief_text: str) -> str:
-    """Pull the SUMMARY and CONCLUSION sections for the Telegram teaser."""
-    sections = {}
-    current = None
+    """Pull SUMMARY, BEST TRADE SETUPS, and CONCLUSION sections for the teaser."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
     for line in brief_text.splitlines():
-        m = re.match(r"^##?\s+(\d+)\.\s+(.*)", line)
+        m = re.match(r"^##?\s+\d+\.\s+(.*)", line)
         if m:
-            current = m.group(2).strip().upper()
+            current = m.group(1).strip().upper()
             sections[current] = []
         elif current:
             sections[current].append(line)
 
+    _TEASER_SECTIONS = (
+        ("SUMMARY",          20),
+        ("BEST TRADE SETUPS", 25),
+        ("CONCLUSION",       20),
+    )
+
     parts = []
-    for key in ("SUMMARY", "CONCLUSION"):
+    for key, max_lines in _TEASER_SECTIONS:
         if key in sections:
-            body = "\n".join(sections[key][:20]).strip()
+            body = "\n".join(sections[key][:max_lines]).strip()
             if body:
                 parts.append(f"<b>{key.title()}</b>\n{body}")
 

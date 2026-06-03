@@ -351,7 +351,7 @@ def generate_brief(snapshot: dict, eurusd_tech: dict, xauusd_tech: dict,
     logger.info("Calling Claude API (claude-opus-4-8) …")
     response = client.messages.create(
         model="claude-opus-4-8",
-        max_tokens=8192,
+        max_tokens=16384,
         system=_SYSTEM,
         messages=[{"role": "user", "content": prompt}],
     )
