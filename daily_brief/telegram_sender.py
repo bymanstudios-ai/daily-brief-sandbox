@@ -1,5 +1,6 @@
 """
-Sends the daily brief summary + Google Doc link via the Telegram Bot API.
+Sends the full daily brief directly to a Telegram chat/channel, split into
+per-section messages so each one stays under the 4096-char API limit.
 
 Requires:
   TELEGRAM_BOT_TOKEN  — from @BotFather
@@ -9,46 +10,124 @@ Requires:
 import logging
 import os
 import re
+import time
 
 import requests as http
 
 logger = logging.getLogger(__name__)
 
-_MAX_MSG = 4096  # Telegram limit
+_API  = "https://api.telegram.org/bot{token}/{method}"
+_MAX  = 4096
 
 
-def _extract_summary(brief_text: str) -> str:
-    """Pull SUMMARY, BEST TRADE SETUPS, and CONCLUSION sections for the teaser."""
-    sections: dict[str, list[str]] = {}
-    current: str | None = None
-    for line in brief_text.splitlines():
-        m = re.match(r"^##?\s+\d+\.\s+(.*)", line)
-        if m:
-            current = m.group(1).strip().upper()
-            sections[current] = []
-        elif current:
-            sections[current].append(line)
+# ── markdown → Telegram HTML ──────────────────────────────────────────────────
 
-    _TEASER_SECTIONS = (
-        ("SUMMARY",          20),
-        ("BEST TRADE SETUPS", 25),
-        ("CONCLUSION",       20),
+def _to_html(text: str) -> str:
+    """Convert the Markdown subset Claude uses into Telegram-safe HTML."""
+    lines = []
+    for line in text.splitlines():
+        # Headings → bold
+        if line.startswith("### "):
+            line = f"<b>{_esc(line[4:])}</b>"
+        elif line.startswith("## "):
+            line = f"\n<b>── {_esc(line[3:])} ──</b>"
+        elif line.startswith("# "):
+            line = f"<b>{_esc(line[2:])}</b>"
+        else:
+            # Horizontal rules → thin separator
+            if re.match(r"^[-─]{3,}\s*$", line):
+                line = "─" * 28
+            else:
+                # Bullet points
+                line = re.sub(r"^\s*[-*]\s+", "• ", line)
+                # Bold **text**
+                line = re.sub(r"\*\*(.*?)\*\*", lambda m: f"<b>{_esc(m.group(1))}</b>", line)
+                # Italic _text_ or *text* (only when surrounded by non-word chars)
+                line = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", lambda m: f"<i>{_esc(m.group(1))}</i>", line)
+                # Escape remaining plain text
+                line = _esc_body(line)
+
+        lines.append(line)
+
+    return "\n".join(lines)
+
+
+def _esc(s: str) -> str:
+    """Escape HTML special chars in a string that is NOT yet HTML."""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _esc_body(line: str) -> str:
+    """Escape untagged HTML chars without double-escaping already-inserted tags."""
+    # Split on existing <b>/<i> tags, escape only the text parts
+    parts = re.split(r"(</?[bi]>)", line)
+    return "".join(
+        p if p.startswith("<") else p.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        for p in parts
     )
 
-    parts = []
-    for key, max_lines in _TEASER_SECTIONS:
-        if key in sections:
-            body = "\n".join(sections[key][:max_lines]).strip()
-            if body:
-                parts.append(f"<b>{key.title()}</b>\n{body}")
 
-    return "\n\n".join(parts) if parts else ""
+# ── section splitting ─────────────────────────────────────────────────────────
 
-
-def send_brief(brief_text: str, doc_url: str) -> dict:
+def _split_sections(brief_text: str) -> list[str]:
     """
-    Send a concise brief teaser + Google Doc link to the configured Telegram chat.
-    Returns the Telegram API response dict.
+    Split the brief at every '## N.' boundary.
+    The title line (# ...) is prepended to section 1.
+    Each returned string is a self-contained section.
+    """
+    sections: list[str] = []
+    current: list[str] = []
+
+    for line in brief_text.splitlines():
+        if re.match(r"^## \d+\.", line) and current:
+            sections.append("\n".join(current))
+            current = [line]
+        else:
+            current.append(line)
+
+    if current:
+        sections.append("\n".join(current))
+
+    return [s.strip() for s in sections if s.strip()]
+
+
+def _chunk(text: str, limit: int = _MAX) -> list[str]:
+    """Hard-split a single string into ≤ limit-char pieces at newline boundaries."""
+    if len(text) <= limit:
+        return [text]
+
+    pieces: list[str] = []
+    buf = ""
+    for line in text.splitlines(keepends=True):
+        if len(buf) + len(line) > limit:
+            if buf:
+                pieces.append(buf.rstrip())
+            buf = line
+        else:
+            buf += line
+    if buf.strip():
+        pieces.append(buf.rstrip())
+    return pieces
+
+
+# ── Telegram API ──────────────────────────────────────────────────────────────
+
+def _post(token: str, chat_id: str, html: str) -> dict:
+    url = _API.format(token=token, method="sendMessage")
+    resp = http.post(url, json={
+        "chat_id":                  chat_id,
+        "text":                     html,
+        "parse_mode":               "HTML",
+        "disable_web_page_preview": True,
+    }, timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def send_brief(brief_text: str, doc_url: str | None = None) -> None:
+    """
+    Send the full brief to Telegram split into one message per section.
+    doc_url is accepted for API compatibility but ignored (no Google Doc needed).
     """
     token   = os.environ["TELEGRAM_BOT_TOKEN"]
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
@@ -56,44 +135,27 @@ def send_brief(brief_text: str, doc_url: str) -> dict:
     from datetime import datetime, timezone
     today = datetime.now(timezone.utc).strftime("%A, %B %d, %Y")
 
-    summary = _extract_summary(brief_text)
-
-    # Strip markdown bold (**text**) for plain HTML rendering
-    summary = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", summary)
-    # Strip remaining asterisks
-    summary = summary.replace("*", "")
-    # Remove markdown table rows and horizontal rules
-    summary = "\n".join(
-        l for l in summary.splitlines()
-        if not re.match(r"^\s*\|", l) and not re.match(r"^[-—]{3,}", l)
-    )
-
+    # Header message
     header = (
         f"📊 <b>Daily Trading Brief</b>\n"
-        f"📅 {today}\n"
-        f"{'─' * 32}\n\n"
+        f"📅 <b>{today}</b>\n"
+        f"{'─' * 28}\n"
+        f"<i>EUR/USD · XAU/USD · Full 9-section analysis below</i>"
     )
-    if doc_url:
-        footer = f"\n\n{'─' * 32}\n📄 <a href=\"{doc_url}\">Open Full Analysis in Google Docs →</a>"
-    else:
-        footer = f"\n\n{'─' * 32}\n📊 <i>Daily Trading Brief — {today}</i>"
+    _post(token, chat_id, header)
+    time.sleep(0.5)
 
-    body = header + summary + footer
-    if len(body) > _MAX_MSG:
-        max_summary = _MAX_MSG - len(header) - len(footer) - 20
-        summary = summary[:max_summary] + "…"
-        body = header + summary + footer
+    sections = _split_sections(brief_text)
+    msg_count = 0
 
-    api_url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {
-        "chat_id":                  chat_id,
-        "text":                     body,
-        "parse_mode":               "HTML",
-        "disable_web_page_preview": False,
-    }
+    for section in sections:
+        html = _to_html(section)
+        for piece in _chunk(html):
+            if not piece.strip():
+                continue
+            _post(token, chat_id, piece)
+            msg_count += 1
+            if msg_count % 3 == 0:
+                time.sleep(0.5)   # stay well inside Telegram rate limits
 
-    resp = http.post(api_url, json=payload, timeout=30)
-    resp.raise_for_status()
-    result = resp.json()
-    logger.info("Telegram message sent (message_id=%s)", result.get("result", {}).get("message_id"))
-    return result
+    logger.info("Brief sent: %d messages.", msg_count + 1)

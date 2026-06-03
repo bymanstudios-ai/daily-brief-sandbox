@@ -1,5 +1,6 @@
 """
 Fetches live OHLCV data and computes technical indicators for all instruments.
+Indicators are implemented with pure pandas — no pandas_ta dependency needed.
 """
 
 import logging
@@ -29,6 +30,41 @@ def _safe(val, decimals=5):
     except Exception:
         return None
 
+
+# ── indicator implementations ─────────────────────────────────────────────────
+
+def _ema(series: pd.Series, length: int) -> pd.Series:
+    return series.ewm(span=length, adjust=False).mean()
+
+
+def _rsi(series: pd.Series, length: int = 14) -> pd.Series:
+    delta = series.diff()
+    gain  = delta.clip(lower=0).ewm(alpha=1 / length, adjust=False).mean()
+    loss  = (-delta.clip(upper=0)).ewm(alpha=1 / length, adjust=False).mean()
+    rs    = gain / loss.replace(0, float("nan"))
+    return 100 - (100 / (1 + rs))
+
+
+def _macd(series: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9
+          ) -> tuple[pd.Series, pd.Series, pd.Series]:
+    macd_line   = _ema(series, fast) - _ema(series, slow)
+    signal_line = _ema(macd_line, signal)
+    histogram   = macd_line - signal_line
+    return macd_line, signal_line, histogram
+
+
+def _atr(high: pd.Series, low: pd.Series, close: pd.Series, length: int = 14
+         ) -> pd.Series:
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        high - low,
+        (high - prev_close).abs(),
+        (low  - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    return tr.ewm(alpha=1 / length, adjust=False).mean()
+
+
+# ── helpers ───────────────────────────────────────────────────────────────────
 
 def get_market_snapshot() -> dict:
     """Return latest price snapshot for all tracked instruments."""
@@ -76,17 +112,7 @@ def _swing_levels(high: pd.Series, low: pd.Series, n: int = 50):
 
 
 def get_technical_data(symbol: str, name: str) -> dict:
-    """
-    Return EMA/RSI/MACD/ATR and swing S/R for three timeframes: 1D, 4H, 1H.
-    Falls back gracefully when pandas_ta is unavailable.
-    """
-    try:
-        import pandas_ta as ta
-        _has_ta = True
-    except ImportError:
-        logger.warning("pandas_ta not installed — skipping indicator calculation")
-        _has_ta = False
-
+    """Return EMA/RSI/MACD/ATR and swing S/R for three timeframes: 1D, 4H, 1H."""
     timeframes = {
         "1D": {"period": "365d", "interval": "1d"},
         "4H": {"period":  "60d", "interval": "4h"},
@@ -107,54 +133,51 @@ def get_technical_data(symbol: str, name: str) -> dict:
             volume = df["Volume"]
 
             latest = _safe(close.iloc[-1])
+            n_bars = len(df)
 
-            row = {"close": latest, "period_high": _safe(high.tail(20).max()),
-                   "period_low": _safe(low.tail(20).min())}
+            row = {
+                "close":       latest,
+                "period_high": _safe(high.tail(20).max()),
+                "period_low":  _safe(low.tail(20).min()),
+            }
 
-            if _has_ta:
-                ema20  = ta.ema(close, length=20)
-                ema50  = ta.ema(close, length=50)
-                ema200 = ta.ema(close, length=min(200, len(df) - 1))
-                rsi    = ta.rsi(close, length=14)
-                atr    = ta.atr(high, low, close, length=14)
-                macd_df = ta.macd(close)
+            ema20_s  = _ema(close, 20)
+            ema50_s  = _ema(close, 50)
+            ema200_s = _ema(close, min(200, n_bars - 1))
+            rsi_s    = _rsi(close, 14)
+            atr_s    = _atr(high, low, close, 14)
+            macd_l, macd_sig, macd_hist = _macd(close)
 
-                row.update({
-                    "ema20":  _safe(ema20.iloc[-1])  if ema20  is not None else None,
-                    "ema50":  _safe(ema50.iloc[-1])  if ema50  is not None else None,
-                    "ema200": _safe(ema200.iloc[-1]) if ema200 is not None else None,
-                    "rsi":    _safe(rsi.iloc[-1])    if rsi    is not None else None,
-                    "atr":    _safe(atr.iloc[-1])    if atr    is not None else None,
-                })
+            e20  = _safe(ema20_s.iloc[-1])
+            e50  = _safe(ema50_s.iloc[-1])
+            e200 = _safe(ema200_s.iloc[-1])
 
-                if macd_df is not None and not macd_df.empty:
-                    cols = macd_df.columns.tolist()
-                    row["macd"]        = _safe(macd_df[cols[0]].iloc[-1]) if len(cols) > 0 else None
-                    row["macd_signal"] = _safe(macd_df[cols[1]].iloc[-1]) if len(cols) > 1 else None
-                    row["macd_hist"]   = _safe(macd_df[cols[2]].iloc[-1]) if len(cols) > 2 else None
+            row.update({
+                "ema20":       e20,
+                "ema50":       e50,
+                "ema200":      e200,
+                "rsi":         _safe(rsi_s.iloc[-1]),
+                "atr":         _safe(atr_s.iloc[-1]),
+                "macd":        _safe(macd_l.iloc[-1]),
+                "macd_signal": _safe(macd_sig.iloc[-1]),
+                "macd_hist":   _safe(macd_hist.iloc[-1]),
+            })
 
-                # Trend
-                e20  = row.get("ema20")
-                e50  = row.get("ema50")
-                e200 = row.get("ema200")
-                flags = [latest > e for e in [e20, e50, e200] if e]
-                if all(flags):
-                    row["trend"] = "Bullish"
-                elif not any(flags):
-                    row["trend"] = "Bearish"
-                else:
-                    row["trend"] = "Mixed/Ranging"
+            flags = [latest > e for e in [e20, e50, e200] if e is not None]
+            if flags and all(flags):
+                row["trend"] = "Bullish"
+            elif flags and not any(flags):
+                row["trend"] = "Bearish"
             else:
-                row["trend"] = "Unknown (pandas_ta missing)"
+                row["trend"] = "Mixed/Ranging"
 
-            # Swing S/R
             swing_highs, swing_lows = _swing_levels(high, low)
             row["resistance"] = sorted([h for h in swing_highs if h and h > latest])[:4]
             row["support"]    = sorted([l for l in swing_lows  if l and l < latest], reverse=True)[:4]
 
-            # Volume ratio
-            if not volume.empty and volume.tail(20).mean() > 0:
-                row["volume_ratio"] = round(float(volume.iloc[-1]) / float(volume.tail(20).mean()), 2)
+            vol_mean = float(volume.tail(20).mean())
+            if vol_mean > 0:
+                row["volume_ratio"] = round(float(volume.iloc[-1]) / vol_mean, 2)
 
             result[tf] = row
 
