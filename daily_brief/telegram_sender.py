@@ -67,11 +67,13 @@ def send_brief(brief_text: str, doc_url: str) -> dict:
         f"📅 {today}\n"
         f"{'─' * 32}\n\n"
     )
-    footer = f"\n\n{'─' * 32}\n📄 <a href=\"{doc_url}\">Open Full Analysis in Google Docs →</a>"
+    if doc_url:
+        footer = f"\n\n{'─' * 32}\n📄 <a href=\"{doc_url}\">Open Full Analysis in Google Docs →</a>"
+    else:
+        footer = f"\n\n{'─' * 32}\n📊 <i>Daily Trading Brief — {today}</i>"
 
     body = header + summary + footer
     if len(body) > _MAX_MSG:
-        # Trim summary, keep footer intact
         max_summary = _MAX_MSG - len(header) - len(footer) - 20
         summary = summary[:max_summary] + "…"
         body = header + summary + footer

@@ -8,6 +8,7 @@ Or let schedule_runner.py call it automatically every weekday morning.
 """
 
 import logging
+import os
 import sys
 from datetime import datetime, timezone
 
@@ -56,12 +57,17 @@ def run() -> str:
     brief_text = generate_brief(snapshot, eurusd_tech, xauusd_tech, calendar)
     logger.info("Brief generated (%d chars).", len(brief_text))
 
-    # ── 4. Google Doc ──────────────────────────────────────────────────────────
-    logger.info("[4/5] Creating Google Doc…")
-    from daily_brief.google_doc import create_google_doc
-    title   = f"Daily Trading Brief — {now.strftime('%A, %B %d, %Y')}"
-    doc_url, doc_id = create_google_doc(title, brief_text)
-    logger.info("Google Doc: %s", doc_url)
+    # ── 4. Google Doc (optional — skipped if GOOGLE_CREDENTIALS_FILE not set) ──
+    doc_url = None
+    creds_file = os.environ.get("GOOGLE_CREDENTIALS_FILE", "")
+    if creds_file and os.path.exists(creds_file):
+        logger.info("[4/5] Creating Google Doc…")
+        from daily_brief.google_doc import create_google_doc
+        title = f"Daily Trading Brief — {now.strftime('%A, %B %d, %Y')}"
+        doc_url, _ = create_google_doc(title, brief_text)
+        logger.info("Google Doc: %s", doc_url)
+    else:
+        logger.info("[4/5] Skipping Google Doc (GOOGLE_CREDENTIALS_FILE not configured).")
 
     # ── 5. Telegram ────────────────────────────────────────────────────────────
     logger.info("[5/5] Sending to Telegram…")
