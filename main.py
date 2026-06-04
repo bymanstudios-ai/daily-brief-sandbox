@@ -70,10 +70,20 @@ def run() -> str:
         logger.info("[4/5] Skipping Google Doc (GOOGLE_CREDENTIALS_FILE not configured).")
 
     # ── 5. Telegram ────────────────────────────────────────────────────────────
-    logger.info("[5/5] Sending to Telegram…")
-    from daily_brief.telegram_sender import send_brief
-    send_brief(brief_text, doc_url)
+    logger.info("[5/6] Sending to Telegram…")
+    from daily_brief.telegram_sender import send_brief as telegram_send
+    telegram_send(brief_text, doc_url)
     logger.info("Telegram notification sent.")
+
+    # ── 6. Slack ──────────────────────────────────────────────────────────────
+    slack_token = os.environ.get("SLACK_BOT_TOKEN", "")
+    if slack_token:
+        logger.info("[6/6] Sending to Slack…")
+        from daily_brief.slack_sender import send_brief as slack_send
+        slack_send(brief_text, doc_url)
+        logger.info("Slack message posted.")
+    else:
+        logger.info("[6/6] Skipping Slack (SLACK_BOT_TOKEN not configured).")
 
     logger.info("=== Done. ===")
     return doc_url
