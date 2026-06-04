@@ -44,8 +44,12 @@ def send_brief(brief_text: str, doc_url: str) -> dict:
     Send a concise brief teaser + Google Doc link to the configured Telegram chat.
     Returns the Telegram API response dict.
     """
-    token   = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
+    token   = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        raise EnvironmentError(
+            "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be set in .env"
+        )
 
     from datetime import datetime, timezone
     today = datetime.now(timezone.utc).strftime("%A, %B %d, %Y")

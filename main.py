@@ -71,9 +71,12 @@ def run() -> str:
 
     # ── 5. Telegram ────────────────────────────────────────────────────────────
     logger.info("[5/5] Sending to Telegram…")
-    from daily_brief.telegram_sender import send_brief
-    send_brief(brief_text, doc_url)
-    logger.info("Telegram notification sent.")
+    try:
+        from daily_brief.telegram_sender import send_brief
+        send_brief(brief_text, doc_url)
+        logger.info("Telegram notification sent.")
+    except Exception as exc:
+        logger.warning("Telegram send failed (brief was still generated): %s", exc)
 
     logger.info("=== Done. ===")
     return doc_url

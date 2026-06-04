@@ -32,11 +32,13 @@ def _build_services():
 
 def _parse_sections(text: str) -> list[tuple[str, str]]:
     """
-    Split the brief into (heading_level, text) tuples.
+    Split the brief into (heading_level, display_text) tuples.
+    Heading markdown prefixes (# / ## / ###) are stripped so the inserted
+    document text is clean — heading styles are applied separately.
     heading_level: 'H1' | 'H2' | 'H3' | 'BODY'
     """
     segments = []
-    for line in text.splitlines(keepends=True):
+    for line in text.splitlines():
         stripped = line.lstrip()
         if stripped.startswith("### "):
             segments.append(("H3", stripped[4:].rstrip()))
@@ -45,8 +47,13 @@ def _parse_sections(text: str) -> list[tuple[str, str]]:
         elif stripped.startswith("# "):
             segments.append(("H1", stripped[2:].rstrip()))
         else:
-            segments.append(("BODY", line.rstrip("\n")))
+            segments.append(("BODY", line))
     return segments
+
+
+def _gdocs_len(s: str) -> int:
+    """Character count in UTF-16 code units, which Google Docs API uses for indices."""
+    return len(s.encode("utf-16-le")) // 2
 
 
 def create_google_doc(title: str, content: str) -> tuple[str, str]:
@@ -56,16 +63,15 @@ def create_google_doc(title: str, content: str) -> tuple[str, str]:
     """
     docs, drive = _build_services()
 
-    # Create blank document
     doc = docs.documents().create(body={"title": title}).execute()
     doc_id = doc["documentId"]
     logger.info("Created Google Doc: %s", doc_id)
 
-    # Build batchUpdate requests
-    # Strategy: insert the full plain text first, then apply paragraph styles
-    full_text = content + "\n"  # ensure trailing newline
+    segments = _parse_sections(content)
+    # Build clean text: heading markers stripped so ## / ### don't appear in the doc
+    full_text = "\n".join(text for _, text in segments) + "\n"
 
-    requests = [
+    insert_requests = [
         {
             "insertText": {
                 "location": {"index": 1},
@@ -74,11 +80,12 @@ def create_google_doc(title: str, content: str) -> tuple[str, str]:
         }
     ]
 
-    # Apply heading styles by scanning for section markers
-    index = 1  # Google Docs 1-based indexing
+    # Apply heading paragraph styles.
+    # index tracks UTF-16 position; line_len = UTF-16 length of display_text + 1 for \n.
+    index = 1
     style_requests = []
-    for level, text in _parse_sections(content):
-        line_len = len(text) + 1  # +1 for newline
+    for level, text in segments:
+        line_len = _gdocs_len(text) + 1
         if level in ("H1", "H2", "H3"):
             named_style = {"H1": "HEADING_1", "H2": "HEADING_2", "H3": "HEADING_3"}[level]
             style_requests.append({
@@ -92,7 +99,7 @@ def create_google_doc(title: str, content: str) -> tuple[str, str]:
 
     docs.documents().batchUpdate(
         documentId=doc_id,
-        body={"requests": requests + style_requests},
+        body={"requests": insert_requests + style_requests},
     ).execute()
 
     # Move to folder if configured
