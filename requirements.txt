@@ -11,3 +11,4 @@ python-dotenv>=1.0.0
 schedule>=1.2.0
 lxml>=4.9.0
 pytz>=2023.3
+# AI news brief uses only requests (already listed above) and anthropic

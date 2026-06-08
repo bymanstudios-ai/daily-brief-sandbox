@@ -1,0 +1,31 @@
+name: Daily AI Brief
+
+on:
+  schedule:
+    # 07:00 UTC = 08:00 CET / 09:00 CEST — runs Mon–Fri
+    - cron: '0 7 * * 1-5'
+  workflow_dispatch: # allow manual trigger from the GitHub UI
+
+jobs:
+  send-brief:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run AI news brief pipeline
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: python ai_news_main.py
