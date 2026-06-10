@@ -1,0 +1,30 @@
+name: Daily AI Brief
+
+on:
+  schedule:
+    # 07:00 UTC Monday–Friday (08:00 CET / 09:00 CEST)
+    - cron: "0 7 * * 1-5"
+  workflow_dispatch: {}   # allow manual runs from the Actions tab
+
+jobs:
+  send-brief:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run AI news brief
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_AI_BRIEF_CHANNEL_ID: ${{ secrets.SLACK_AI_BRIEF_CHANNEL_ID }}
+        run: python ai_news_main.py

@@ -37,7 +37,13 @@ def _job():
         url = run()
         logger.info("Brief dispatched: %s", url)
     except Exception:
-        logger.exception("Brief pipeline failed.")
+        logger.exception("Trading brief pipeline failed.")
+
+    try:
+        from ai_news_main import run as run_ai_news
+        run_ai_news()
+    except Exception:
+        logger.exception("AI news brief pipeline failed.")
 
 
 run_time = os.environ.get("BRIEF_TIME_UTC", "06:00")
